@@ -108,13 +108,13 @@ jobs:
             -e '/^# CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
             .config
           cat >> .config <<'EOF'
-CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y
-CONFIG_PACKAGE_openwrt-fttr=y
-CONFIG_PACKAGE_kmod-h3c-fmcs=y
-CONFIG_FTTR_PLATFORM_H3C_HM2004_DU=y
-CONFIG_PACKAGE_luci-app-easytier=y
-CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y
-EOF
+          CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y
+          CONFIG_PACKAGE_openwrt-fttr=y
+          CONFIG_PACKAGE_kmod-h3c-fmcs=y
+          CONFIG_FTTR_PLATFORM_H3C_HM2004_DU=y
+          CONFIG_PACKAGE_luci-app-easytier=y
+          CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y
+          EOF
           make defconfig
           echo '--- selected ---'
           grep -n 'h3c_hm2004-du\|openwrt-fttr\|h3c-fmcs\|FTTR_PLATFORM\|easytier' .config | head -n 80 || true
