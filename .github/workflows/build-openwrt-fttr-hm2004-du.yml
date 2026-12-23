@@ -180,6 +180,7 @@ jobs:
           TAG: fttr-hm2004-du-${{ steps.timestamp.outputs.datetime }}
         run: |
           gh release create "$TAG" release-assets/* \
+            -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "FTTR HM2004-DU ${{ steps.timestamp.outputs.datetime }}" \
             --notes "Automatic OpenWrt FTTR build for H3C HM2004-DU (commit ${GITHUB_SHA})."
