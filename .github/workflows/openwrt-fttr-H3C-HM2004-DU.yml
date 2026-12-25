@@ -95,6 +95,30 @@ jobs:
               sed -i -E '/^[[:space:]]*PKG_BUILD_DEPENDS[[:space:]]*:?=[[:space:]]*rust\/host[[:space:]]*$/d; s#[[:space:]]*rust/host##g' "$f"
               echo "  cleaned rust/host: $f"
             done < <(grep -rl 'rust/host' feeds/pon_userspace feeds/pon_drivers 2>/dev/null || true)
+
+            # 新版 rust-package.mk 固定 --offline 编译，没有 vendor 包的旧 Rust 包（如 airoha-pon-daemons）
+            # 需在 Configure 阶段先 cargo fetch 到共享 CARGO_HOME，否则找不到 crates.io 依赖
+            python3 - <<'PY'
+            import pathlib
+
+            for mk in sorted(pathlib.Path('feeds').rglob('Makefile')):
+                rel = mk.as_posix()
+                if not rel.startswith(('feeds/pon_userspace/', 'feeds/pon_drivers/')):
+                    continue
+                text = mk.read_text()
+                if 'rust-package.mk' not in text or 'cargo fetch' in text:
+                    continue
+                if not (mk.parent / 'src' / 'Cargo.lock').exists():
+                    continue
+                block = (
+                    '\n# 新版构建系统离线编译，先抓取 Cargo.lock 依赖到共享 CARGO_HOME\n'
+                    'define Build/Configure\n'
+                    '\t$(CARGO_PKG_VARS) $(or $(CARGO),cargo) fetch --locked --manifest-path $(PKG_BUILD_DIR)/Cargo.toml\n'
+                    'endef\n\n'
+                )
+                mk.write_text(text.replace('$(eval $(call BuildPackage,', block + '$(eval $(call BuildPackage,', 1))
+                print('  added cargo fetch:', rel)
+            PY
           fi
 
           if [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
@@ -143,6 +167,10 @@ jobs:
             -e '/^CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
             -e '/^# CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
             .config
+          # Rust：immortalwrt/packages 已移除 rust/host，USE_RUST_TOOLCHAIN 是由
+          # Rust toolchain 选项派生出来的隐藏符号，必须同时打开 RUST_TOOLCHAINOPTS 并选预编译工具链，
+          # 否则 defconfig 会把它丢掉，Rust 包（openwrt-fttr / airoha-ponctl / airoha-pon-daemons）编不过
+          # 同时关闭内核 Rust / bindgen / cbindgen / corrosion，只需要用户态 Rust 工具链
           cat >> .config <<'EOF'
           CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y
           CONFIG_PACKAGE_openwrt-fttr=y
@@ -150,15 +178,23 @@ jobs:
           CONFIG_FTTR_PLATFORM_H3C_HM2004_DU=y
           CONFIG_PACKAGE_luci-app-easytier=y
           CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y
+          CONFIG_RUST_TOOLCHAINOPTS=y
+          CONFIG_RUST_TOOLCHAIN_PREBUILT=y
           CONFIG_USE_RUST_TOOLCHAIN=y
+          # CONFIG_KERNEL_RUST is not set
+          # CONFIG_BUILD_BINDGEN is not set
+          # CONFIG_USE_CBINDGEN is not set
+          # CONFIG_USE_CORROSION is not set
           EOF
           make defconfig
           echo '--- selected ---'
-          grep -n 'h3c_hm2004-du\|openwrt-fttr\|h3c-fmcs\|FTTR_PLATFORM\|easytier' .config | head -n 80 || true
+          grep -n 'h3c_hm2004-du\|openwrt-fttr\|h3c-fmcs\|FTTR_PLATFORM\|easytier\|RUST_TOOLCHAIN\|USE_RUST' .config | head -n 80 || true
           grep -q '^CONFIG_PACKAGE_openwrt-fttr=y$' .config
           grep -q '^CONFIG_PACKAGE_kmod-h3c-fmcs=y$' .config
           grep -q '^CONFIG_PACKAGE_luci-app-easytier=y$' .config
           grep -q '^CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y$' .config
+          grep -q '^CONFIG_RUST_TOOLCHAIN_PREBUILT=y$' .config
+          grep -q '^CONFIG_USE_RUST_TOOLCHAIN=y$' .config
 
       - name: Cache download directory
         uses: actions/cache@v4
@@ -178,7 +214,26 @@ jobs:
       - name: Build firmware and FTTR packages
         run: |
           cd ponwrt
-          make -j"$(nproc)" || make -j"$(nproc)" V=s
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
+            exit 0
+          fi
+          echo "===== 首次构建失败，用 V=s 复现失败包 ====="
+          make -j"$(nproc)" V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log" || true
+          echo "===== 构建失败摘要 ====="
+          grep -nE 'ERROR:|failed to build|error\[E[0-9]+\]|fatal error:|No rule to make target|is not version' "$GITHUB_WORKSPACE/build.log" | tail -n 40 || true
+          echo "===== 日志末尾 80 行 ====="
+          tail -n 80 "$GITHUB_WORKSPACE/build.log" || true
+          exit 1
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: openwrt-fttr-build-log-${{ github.run_id }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Collect artifacts
         run: |
