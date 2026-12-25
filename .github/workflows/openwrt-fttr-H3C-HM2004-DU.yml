@@ -242,20 +242,35 @@ jobs:
           else
             make -j1 V=s > "$repro" 2>&1 || true
           fi
-          echo "===== 失败包真实报错（${failed:-V=s}，failed-package.log 最后 60 行） ====="
-          tail -n 60 "$repro" || true
+          echo "===== 失败包真实报错（${failed:-V=s}） ====="
+          # 日志不长就整份打出来（例如 apk 打包失败只有几十行），否则打最后 200 行
+          total=$(wc -l < "$repro")
+          echo "failed-package.log 共 ${total} 行"
+          if [ "$total" -le 200 ]; then
+            cat "$repro" || true
+          else
+            echo "（以下为最后 200 行）"
+            tail -n 200 "$repro" || true
+          fi
 
           summary="$GITHUB_WORKSPACE/failure-summary.txt"
           {
             echo "failed target: ${failed:-unknown}"
-            echo "--- error lines ---"
-            grep -nE 'error(\[E[0-9]+\])?: |error: |Error [0-9]+|failed to |No rule to make target|cannot find|No such file|not found|is not version' "$repro" \
-              | tail -n 40 || true
+            echo "--- key lines (case-insensitive) ---"
+            grep -niE 'error|failed|no such file|cannot|denied|not found|invalid|refus' "$repro" | tail -n 40 || true
+            echo "--- last 30 lines ---"
+            tail -n 30 "$repro" || true
           } > "$summary"
           echo "===== failure-summary.txt ====="
           cat "$summary"
-          # 把关键报错提成 GitHub Annotations，run 页面顶部直接能看到，不用翻日志
-          grep -E 'error(\[E[0-9]+\])?: |Error [0-9]+|failed to ' "$repro" | tail -n 6 | while IFS= read -r line; do
+          # 把关键报错提成 GitHub Annotations（run 页面顶部直接可见）
+          # 注意 apk-tools 报错是 "ERROR: ..." 大写开头，必须 -i 忽略大小写
+          keys=$(grep -niE 'error|failed|no such file|cannot|denied' "$repro" | tail -n 8 || true)
+          if [ -z "$keys" ]; then
+            keys=$(tail -n 3 "$repro" || true)
+          fi
+          printf '%s\n' "$keys" | while IFS= read -r line; do
+            [ -n "$line" ] || continue
             echo "::error::${line//%/%%}"
           done
           exit 1
