@@ -1,0 +1,216 @@
+name: openwrt-fttr-H3C-HM2004-DU
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/openwrt-fttr-H3C-HM2004-DU.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openwrt-fttr-H3C-HM2004-DU
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout FTTR feed
+        uses: actions/checkout@v5
+        with:
+          path: fttr-feed
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /opt/microsoft \
+            /usr/share/miniconda \
+            || true
+          sudo apt-get clean
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          pkgs=(
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk
+            gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev
+            libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build
+            p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig
+            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+          )
+          available=()
+          for p in "${pkgs[@]}"; do
+            if apt-cache show "$p" >/dev/null 2>&1; then
+              available+=("$p")
+            else
+              echo "skip unavailable package: $p"
+            fi
+          done
+          sudo apt-get install -y "${available[@]}"
+
+      - name: Clone PonWrt and add feeds
+        run: |
+          git clone --depth 1 https://github.com/XAhpWC/ponwrt-H3C-HM2004-DU.git ponwrt
+          git clone --depth 1 https://github.com/EasyTier/luci-app-easytier.git luci-app-easytier
+          cd ponwrt
+          echo "src-link fttr $GITHUB_WORKSPACE/fttr-feed" >> feeds.conf.default
+          echo "src-link easytier_luci $GITHUB_WORKSPACE/luci-app-easytier" >> feeds.conf.default
+          cat feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Patch Rust include paths for new buildroot
+        run: |
+          cd ponwrt
+          # 上游 immortalwrt/packages 已移除 feeds/packages/lang/rust（Rust 工具链并入构建系统 include/）
+          # 但 pbs05/openwrt-pon-userspace 里的 airoha-ponctl 等 Makefile 仍引用旧路径，这里做兼容修补
+          if [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
+            echo '检测到旧 Rust 包已从 packages feed 移除，改用 $(INCLUDE_DIR)/rust-package.mk'
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              sed -i 's#$(TOPDIR)/feeds/packages/lang/rust/rust-package.mk#$(INCLUDE_DIR)/rust-package.mk#g' "$f"
+              echo "  patched include: $f"
+            done < <(grep -rl 'feeds/packages/lang/rust/rust-package.mk' feeds 2>/dev/null || true)
+
+            # 新版构建系统通过 tools/rust 提供 rust/host，不再需要显式依赖旧的 rust/host 包
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              sed -i -E '/^[[:space:]]*PKG_BUILD_DEPENDS[[:space:]]*:?=[[:space:]]*rust\/host[[:space:]]*$/d; s#[[:space:]]*rust/host##g' "$f"
+              echo "  cleaned rust/host: $f"
+            done < <(grep -rl 'rust/host' feeds/pon_userspace feeds/pon_drivers 2>/dev/null || true)
+          fi
+
+          if [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
+            if [ -f include/rust-package.mk ] && [ -f include/rust-values.mk ]; then
+              echo "✅ 构建系统 Rust include 文件存在"
+            else
+              echo "::error::include/rust-package.mk 或 include/rust-values.mk 丢失"
+              exit 1
+            fi
+            if grep -rn 'feeds/packages/lang/rust/rust-package.mk' feeds/pon_userspace feeds/pon_drivers 2>/dev/null; then
+              echo "::error::仍有 Makefile 引用已删除的 rust-package.mk"
+              exit 1
+            fi
+          else
+            echo "检测到旧 Rust 布局，保留 feeds/packages/lang/rust/rust-package.mk"
+          fi
+
+      - name: Install EasyTier nightly binaries (core/cli/web)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p easytier-dl ponwrt/files/usr/bin
+          gh release download nightly --repo EasyTier/EasyTier \
+            --pattern 'easytier-linux-aarch64-*.zip' --dir easytier-dl --clobber
+          zipfile=$(find easytier-dl -maxdepth 1 -type f -name 'easytier-linux-aarch64-*.zip' | head -n1)
+          test -n "$zipfile"
+          unzip -o "$zipfile" -d easytier-dl/extracted
+          for bin in easytier-core easytier-cli easytier-web; do
+            src=$(find easytier-dl/extracted -type f -name "$bin" | head -n1)
+            test -n "$src"
+            cp -v "$src" ponwrt/files/usr/bin/
+            chmod +x "ponwrt/files/usr/bin/$bin"
+            test -x "ponwrt/files/usr/bin/$bin"
+          done
+          ls -lh ponwrt/files/usr/bin/
+
+      - name: Configure for HM2004-DU with FTTR packages
+        run: |
+          cd ponwrt
+          cp configs/an7581.config .config
+          # 只保留 h3c_hm2004-du 一个设备
+          sed -i -E \
+            -e '/^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_/d' \
+            -e '/^# CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_/d' \
+            -e '/^CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_/d' \
+            -e '/^CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
+            -e '/^# CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
+            .config
+          cat >> .config <<'EOF'
+          CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y
+          CONFIG_PACKAGE_openwrt-fttr=y
+          CONFIG_PACKAGE_kmod-h3c-fmcs=y
+          CONFIG_FTTR_PLATFORM_H3C_HM2004_DU=y
+          CONFIG_PACKAGE_luci-app-easytier=y
+          CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y
+          CONFIG_USE_RUST_TOOLCHAIN=y
+          EOF
+          make defconfig
+          echo '--- selected ---'
+          grep -n 'h3c_hm2004-du\|openwrt-fttr\|h3c-fmcs\|FTTR_PLATFORM\|easytier' .config | head -n 80 || true
+          grep -q '^CONFIG_PACKAGE_openwrt-fttr=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-h3c-fmcs=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-easytier=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y$' .config
+
+      - name: Cache download directory
+        uses: actions/cache@v4
+        with:
+          path: ponwrt/dl
+          key: fttr-dl-${{ hashFiles('fttr-feed/fttr/Makefile', 'fttr-feed/h3c-fmcs/Makefile') }}-${{ github.run_id }}
+          restore-keys: |
+            fttr-dl-${{ hashFiles('fttr-feed/fttr/Makefile', 'fttr-feed/h3c-fmcs/Makefile') }}-
+
+      - name: Download source packages
+        run: |
+          cd ponwrt
+          if ! make download -j8; then
+            make download -j1 V=s
+          fi
+
+      - name: Build firmware and FTTR packages
+        run: |
+          cd ponwrt
+          make -j"$(nproc)" || make -j"$(nproc)" V=s
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p release-assets
+          shopt -s nullglob
+          for f in ponwrt/bin/targets/airoha/an7581/*h3c_hm2004-du*.itb; do
+            base=$(basename "$f")
+            new=${base/ponwrt-airoha-an7581-h3c_hm2004-du/openwrt-fttr-H3C-HM2004-DU}
+            cp -v "$f" "release-assets/$new"
+          done
+          ls -lh release-assets/
+          (cd release-assets && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Generate timestamp
+        id: timestamp
+        run: echo "datetime=$(TZ=Asia/Shanghai date +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: openwrt-fttr-H3C-HM2004-DU-${{ steps.timestamp.outputs.datetime }}
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: openwrt-fttr-H3C-HM2004-DU-${{ steps.timestamp.outputs.datetime }}
+        run: |
+          gh release create "$TAG" release-assets/* \
+            -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "openwrt-fttr-H3C-HM2004-DU ${{ steps.timestamp.outputs.datetime }}" \
+            --notes "Automatic OpenWrt FTTR build for H3C HM2004-DU (commit ${GITHUB_SHA})."
