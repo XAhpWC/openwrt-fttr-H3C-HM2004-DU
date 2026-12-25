@@ -99,6 +99,10 @@ jobs:
 
           # 新版 rust-package.mk 固定 --offline 编译，没有 vendor 包的旧 Rust 包（如 airoha-pon-daemons）
           # 需在 Configure 阶段先 cargo fetch 到共享 CARGO_HOME，否则找不到 crates.io 依赖。
+          # 另外新版 rust-values.mk 默认 -Cprefer-dynamic 动态链接 libstd（由 libstd-rust 包提供），
+          # 旧包 DEPENDS 里的 $(RUST_ARCH_DEPENDS) 不含该运行时依赖，打包时报
+          # "missing dependencies for the following libraries: libstd-<hash>.so"，
+          # 需换成新版 $(RUST_PKG_DEPENDS)（会自动带上 +RUST_PREFER_DYNAMIC:libstd-rust）。
           # 注意：heredoc 正文与 PY 结束符必须写在脚本顶层缩进（YAML 里与 cd 同列），
           # 不能缩进到 if 块里面，否则 bash 认不出结束符（heredoc ... delimited by end-of-file）
           python3 - <<'PY'
@@ -110,18 +114,23 @@ jobs:
                   if not rel.startswith(('feeds/pon_userspace/', 'feeds/pon_drivers/')):
                       continue
                   text = mk.read_text()
-                  if 'rust-package.mk' not in text or 'cargo fetch' in text:
+                  if 'rust-package.mk' not in text:
                       continue
-                  if not (mk.parent / 'src' / 'Cargo.lock').exists():
-                      continue
-                  block = (
-                      '\n# 新版构建系统离线编译，先抓取 Cargo.lock 依赖到共享 CARGO_HOME\n'
-                      'define Build/Configure\n'
-                      '\t$(CARGO_PKG_VARS) $(or $(CARGO),cargo) fetch --locked --manifest-path $(PKG_BUILD_DIR)/Cargo.toml\n'
-                      'endef\n\n'
-                  )
-                  mk.write_text(text.replace('$(eval $(call BuildPackage,', block + '$(eval $(call BuildPackage,', 1))
-                  print('  added cargo fetch:', rel)
+                  orig = text
+                  if '$(RUST_ARCH_DEPENDS)' in text and '$(RUST_PKG_DEPENDS)' not in text:
+                      text = text.replace('$(RUST_ARCH_DEPENDS)', '$(RUST_PKG_DEPENDS)')
+                      print('  use RUST_PKG_DEPENDS (libstd-rust runtime dep):', rel)
+                  if 'cargo fetch' not in text and (mk.parent / 'src' / 'Cargo.lock').exists():
+                      block = (
+                          '\n# 新版构建系统离线编译，先抓取 Cargo.lock 依赖到共享 CARGO_HOME\n'
+                          'define Build/Configure\n'
+                          '\t$(CARGO_PKG_VARS) $(or $(CARGO),cargo) fetch --locked --manifest-path $(PKG_BUILD_DIR)/Cargo.toml\n'
+                          'endef\n\n'
+                      )
+                      text = text.replace('$(eval $(call BuildPackage,', block + '$(eval $(call BuildPackage,', 1)
+                      print('  added cargo fetch:', rel)
+                  if text != orig:
+                      mk.write_text(text)
           PY
 
           if [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
@@ -135,6 +144,12 @@ jobs:
               echo "::error::仍有 Makefile 引用已删除的 rust-package.mk"
               exit 1
             fi
+            if grep -rn 'RUST_ARCH_DEPENDS' feeds/pon_userspace feeds/pon_drivers 2>/dev/null; then
+              echo "::error::仍有 Rust 包使用 RUST_ARCH_DEPENDS（不含 libstd-rust 运行时依赖）"
+              exit 1
+            fi
+            echo "✅ Rust 包已改用 RUST_PKG_DEPENDS，并校验 airoha-ponctl："
+            grep -n 'DEPENDS' feeds/pon_userspace/airoha-ponctl/Makefile | head -n 3 || true
           else
             echo "检测到旧 Rust 布局，保留 feeds/packages/lang/rust/rust-package.mk"
           fi
