@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-fttr
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_LICENSE:=Apache-2.0
 PKG_URL:=https://github.com/LazuliKao/openwrt-fttr/tree/main/fttr
 
@@ -53,6 +53,7 @@ define Package/openwrt-fttr/config
     bool "H3C HM2004-DU platform backend"
     depends on TARGET_airoha_an7581
     select PACKAGE_kmod-h3c-fmcs
+    select PACKAGE_ip-full
 
   config FTTR_PLATFORM_FIBERHOME_AN4475_G2
     bool "FiberHome AN4475-G2 platform backend"
