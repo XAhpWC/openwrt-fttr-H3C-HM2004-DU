@@ -84,10 +84,8 @@ pub struct OmciSession {
 
 /// An upload snapshot owned by one serialized ONU worker. It must be discarded
 /// if another MIB upload is started or the registration changes.
-#[cfg(any(
-    feature = "platform-fiberhome-an4475-g2",
-    feature = "platform-tianyi-tyfza1"
-))]
+///
+/// Platform-agnostic G.988 §A.3.12–§A.3.13 resumable MIB upload cursor.
 pub(crate) struct MibUpload {
     assembler: Option<MibAssembler>,
     next: u16,
@@ -95,10 +93,6 @@ pub(crate) struct MibUpload {
     pending: Option<MibTransaction>,
 }
 
-#[cfg(any(
-    feature = "platform-fiberhome-an4475-g2",
-    feature = "platform-tianyi-tyfza1"
-))]
 struct MibTransaction {
     request: RequestFrame,
     sent_at: Option<Instant>,
@@ -229,6 +223,9 @@ impl OmciSession {
         }
         Ok(())
     }
+    /// G.988 Annex B.2.1 / Appendix I.1.2.2: retransmissions of the same OMCI request
+    /// after a response timeout reuse the identical Transaction Correlation Identifier (TCI)
+    /// so the ONU can recognize duplicates without re-executing non-idempotent actions.
     fn transact_attempts(
         &mut self,
         message_type: u8,
@@ -366,6 +363,28 @@ impl OmciSession {
             .ok_or_else(|| invalid("no complete ME layout"))?;
         let (_, data) = AttributeCodec::encode(def, values, AttributeContext::CreateRequest)?;
         self.create(class_id, entity_id, &data)
+    }
+    /// Send one typed CREATE. Callers must reconcile an uncertain result by reading
+    /// the instance back, rather than retrying CREATE or deleting on a timeout.
+    pub(crate) fn create_attributes_once(
+        &mut self,
+        class_id: u16,
+        entity_id: u16,
+        values: &[(u8, AttributeValue)],
+    ) -> io::Result<()> {
+        let def = MeRegistry::get(class_id)
+            .filter(|d| d.layout_supported)
+            .ok_or_else(|| invalid("no complete ME layout"))?;
+        let (_, data) = AttributeCodec::encode(def, values, AttributeContext::CreateRequest)?;
+        let frame = self
+            .transact_once(
+                Action::Create.request_type(),
+                class_id,
+                entity_id,
+                RequestBody::Create { data: &data }.encode()?,
+            )
+            .map_err(SingleShotError::into_io_error)?;
+        check_result(&frame)
     }
     pub fn read_attributes(
         &mut self,
@@ -519,10 +538,6 @@ impl OmciSession {
         self.upload_mib_with_progress(|_, _| Ok(()))
     }
 
-    #[cfg(any(
-        feature = "platform-fiberhome-an4475-g2",
-        feature = "platform-tianyi-tyfza1"
-    ))]
     pub(crate) fn begin_mib_upload(&mut self) -> MibUpload {
         MibUpload {
             assembler: None,
@@ -532,11 +547,8 @@ impl OmciSession {
         }
     }
 
-    /// Retain the exact request and retry state when an automatic poll slice ends.
-    #[cfg(any(
-        feature = "platform-fiberhome-an4475-g2",
-        feature = "platform-tianyi-tyfza1"
-    ))]
+    /// Retain the exact request (including TCI per G.988 Annex B.2.1) and retry
+    /// state when an automatic poll slice ends.
     fn resume_mib_transaction(
         &mut self,
         pending: &mut MibTransaction,
@@ -570,10 +582,6 @@ impl OmciSession {
     }
 
     /// Fetch exactly one record; a failed request never advances the cursor.
-    #[cfg(any(
-        feature = "platform-fiberhome-an4475-g2",
-        feature = "platform-tianyi-tyfza1"
-    ))]
     pub(crate) fn next_mib_record(&mut self, upload: &mut MibUpload) -> io::Result<bool> {
         if upload.assembler.is_some() && upload.next >= upload.count {
             return Ok(true);
@@ -613,10 +621,6 @@ impl OmciSession {
         Ok(upload.next == upload.count)
     }
 
-    #[cfg(any(
-        feature = "platform-fiberhome-an4475-g2",
-        feature = "platform-tianyi-tyfza1"
-    ))]
     pub(crate) fn finish_mib_upload(upload: MibUpload) -> MibReport {
         upload.assembler.expect("completed MIB upload").finish()
     }
