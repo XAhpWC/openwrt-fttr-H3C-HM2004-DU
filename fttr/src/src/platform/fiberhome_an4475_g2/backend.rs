@@ -30,7 +30,6 @@ impl PlatformBackend for An4475G2 {
         fttr_core::platform::operations(
             fttr_core::platform::adapter::PlatformId::FiberhomeAn4475G2,
             cfg!(feature = "npu"),
-            false,
         )
     }
 
@@ -78,9 +77,9 @@ impl PlatformBackend for An4475G2 {
         _vendor: [u8; 4],
         requests: &std::sync::mpsc::Receiver<crate::controller::inventory::WorkerRequest>,
         wake: std::sync::Arc<crate::platform::openwrt::wake::Wake>,
-        _evidence: &std::sync::Mutex<crate::controller::health::OmciEvidence>,
+        evidence: &std::sync::Mutex<crate::controller::health::OmciEvidence>,
     ) -> io::Result<()> {
-        health::watch(platform, id, cancellation, requests, wake)
+        health::watch(platform, id, cancellation, requests, wake, evidence)
     }
 
     fn run(&self, platform: PlatformContext) -> Result<(), SelectionError> {
