@@ -1,0 +1,23 @@
+# 更新说明
+
+- 更新时间：2026-12-29 23:49:06（北京时间）
+- 适用仓库：`openwrt-fttr-H3C-HM2004-DU`
+- 适用机型：H3C HM2004-DU（`airoha/an7581`，profile：`h3c_hm2004-du`）
+
+## 更新记录
+
+### 2026-12-29 23:49:06
+- 修复编译出的固件没有 FTTR / Mesh 管理界面的问题：原工作流只启用了后端 `openwrt-fttr`（`fttrd`/`fttrctl`）和 `kmod-h3c-fmcs`，未包含独立的 LuCI 前端包；
+- 工作流新增克隆 `LazuliKao/luci-app-fttr` 的 `package` 分支到 `ponwrt/package/luci-app-fttr`；
+- 构建配置新增 `luci-app-fttr`、`luci-i18n-fttr-zh-cn`（中文界面）以及 `CONFIG_LUCI_APP_FTTR_TOP_LEVEL_MENU=y`（FTTR 作为 LuCI 一级菜单，便于直接找到入口）；
+- 构建配置断言同步增加上述三项校验，缺少时构建会提前失败并输出明确错误；
+- 其余 Rust 工具链修补、EasyTier 集成、FTTR 后端编译、产物上传与 GitHub Release 流程保持不变。
+
+#### 使用提示
+- 刷入本次 Release 固件后，进入 LuCI 即可看到 FTTR 一级菜单，可管理 FTTR 控制器、下联 ONU 设备及 Mesh/光口相关配置；
+- HM2004-DU 的 FTTR 光通信功能需要合法获取的 FPGA 固件并放置到设备 `/lib/firmware/FTTR_TOP.sbit`，本仓库及工作流不提供该固件；缺少该文件时界面可正常显示，但光口/Mesh 功能无法正常工作；
+- 升级前建议备份现有 `/etc/config/fttr` 与相关配置。
+
+#### 升级方式
+- 下载本次 Release 压缩包中的 `*.itb` 固件，通过原有升级流程刷入；
+- 工作流文件位于仓库 `.github/workflows/openwrt-fttr-H3C-HM2004-DU.yml`。
