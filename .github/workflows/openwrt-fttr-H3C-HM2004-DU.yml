@@ -1,18 +1,14 @@
 name: openwrt-fttr-H3C-HM2004-DU
-
 on:
   workflow_dispatch:
   push:
     paths:
       - .github/workflows/openwrt-fttr-H3C-HM2004-DU.yml
-
 permissions:
   contents: write
-
 concurrency:
   group: openwrt-fttr-H3C-HM2004-DU
   cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -22,7 +18,6 @@ jobs:
         uses: actions/checkout@v5
         with:
           path: fttr-feed
-
       - name: Free disk space
         run: |
           df -h
@@ -40,7 +35,6 @@ jobs:
             || true
           sudo apt-get clean
           df -h
-
       - name: Install build dependencies
         run: |
           sudo apt-get update -y
@@ -64,18 +58,26 @@ jobs:
             fi
           done
           sudo apt-get install -y "${available[@]}"
-
       - name: Clone PonWrt and add feeds
         run: |
           git clone --depth 1 https://github.com/XAhpWC/ponwrt-H3C-HM2004-DU.git ponwrt
           git clone --depth 1 https://github.com/EasyTier/luci-app-easytier.git luci-app-easytier
+          git clone --depth 1 --branch package \
+            https://github.com/LazuliKao/luci-app-fttr.git \
+            ponwrt/package/luci-app-fttr
           cd ponwrt
           echo "src-link fttr $GITHUB_WORKSPACE/fttr-feed" >> feeds.conf.default
           echo "src-link easytier_luci $GITHUB_WORKSPACE/luci-app-easytier" >> feeds.conf.default
           cat feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
+      - name: Add luci-app-openvpn-server package
+        run: |
+          rm -rf ponwrt/package/luci-app-openvpn-server
+          git clone --depth 1 --branch main \
+            https://github.com/szwjp/luci-app-openvpn-server.git \
+            ponwrt/package/luci-app-openvpn-server
+          ls -la ponwrt/package/luci-app-openvpn-server
       - name: Patch Rust include paths for new buildroot
         run: |
           cd ponwrt
@@ -88,7 +90,6 @@ jobs:
               sed -i 's#$(TOPDIR)/feeds/packages/lang/rust/rust-package.mk#$(INCLUDE_DIR)/rust-package.mk#g' "$f"
               echo "  patched include: $f"
             done < <(grep -rl 'feeds/packages/lang/rust/rust-package.mk' feeds 2>/dev/null || true)
-
             # 新版构建系统通过 tools/rust 提供 rust/host，不再需要显式依赖旧的 rust/host 包
             while IFS= read -r f; do
               [ -n "$f" ] || continue
@@ -96,7 +97,6 @@ jobs:
               echo "  cleaned rust/host: $f"
             done < <(grep -rl 'rust/host' feeds/pon_userspace feeds/pon_drivers 2>/dev/null || true)
           fi
-
           # 新版 rust-package.mk 固定 --offline 编译，没有 vendor 包的旧 Rust 包（如 airoha-pon-daemons）
           # 需在 Configure 阶段先 cargo fetch 到共享 CARGO_HOME，否则找不到 crates.io 依赖。
           # 另外新版 rust-values.mk 默认 -Cprefer-dynamic 动态链接 libstd（由 libstd-rust 包提供），
@@ -107,7 +107,6 @@ jobs:
           # 不能缩进到 if 块里面，否则 bash 认不出结束符（heredoc ... delimited by end-of-file）
           python3 - <<'PY'
           import pathlib
-
           if not pathlib.Path('feeds/packages/lang/rust/rust-package.mk').exists():
               for mk in sorted(pathlib.Path('feeds').rglob('Makefile')):
                   rel = mk.as_posix()
@@ -132,7 +131,6 @@ jobs:
                   if text != orig:
                       mk.write_text(text)
           PY
-
           if [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
             if [ -f include/rust-package.mk ] && [ -f include/rust-values.mk ]; then
               echo "✅ 构建系统 Rust include 文件存在"
@@ -153,7 +151,6 @@ jobs:
           else
             echo "检测到旧 Rust 布局，保留 feeds/packages/lang/rust/rust-package.mk"
           fi
-
       - name: Install EasyTier nightly binaries (core/cli/web)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,7 +169,6 @@ jobs:
             test -x "ponwrt/files/usr/bin/$bin"
           done
           ls -lh ponwrt/files/usr/bin/
-
       - name: Configure for HM2004-DU with FTTR packages
         run: |
           cd ponwrt
@@ -194,8 +190,20 @@ jobs:
           CONFIG_PACKAGE_openwrt-fttr=y
           CONFIG_PACKAGE_kmod-h3c-fmcs=y
           CONFIG_FTTR_PLATFORM_H3C_HM2004_DU=y
+          CONFIG_PACKAGE_luci-app-fttr=y
+          CONFIG_PACKAGE_luci-i18n-fttr-zh-cn=y
+          CONFIG_LUCI_APP_FTTR_TOP_LEVEL_MENU=y
           CONFIG_PACKAGE_luci-app-easytier=y
           CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y
+          # --- OpenVPN Server（一键配置）+ 中文界面 ---
+          CONFIG_PACKAGE_openvpn-openssl=y
+          CONFIG_PACKAGE_openvpn-easy-rsa=y
+          CONFIG_PACKAGE_openssl-util=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-ovpn-backports=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_luci-app-openvpn-server=y
+          CONFIG_PACKAGE_luci-i18n-openvpn-server-zh-cn=y
           CONFIG_RUST_TOOLCHAINOPTS=y
           CONFIG_RUST_TOOLCHAIN_PREBUILT=y
           CONFIG_USE_RUST_TOOLCHAIN=y
@@ -206,14 +214,23 @@ jobs:
           EOF
           make defconfig
           echo '--- selected ---'
-          grep -n 'h3c_hm2004-du\|openwrt-fttr\|h3c-fmcs\|FTTR_PLATFORM\|easytier\|RUST_TOOLCHAIN\|USE_RUST' .config | head -n 80 || true
+          grep -n 'h3c_hm2004-du\|openwrt-fttr\|luci-app-fttr\|luci-i18n-fttr\|h3c-fmcs\|FTTR_PLATFORM\|easytier\|RUST_TOOLCHAIN\|USE_RUST' .config | head -n 80 || true
           grep -q '^CONFIG_PACKAGE_openwrt-fttr=y$' .config
           grep -q '^CONFIG_PACKAGE_kmod-h3c-fmcs=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-fttr=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-fttr-zh-cn=y$' .config
+          grep -q '^CONFIG_LUCI_APP_FTTR_TOP_LEVEL_MENU=y$' .config
           grep -q '^CONFIG_PACKAGE_luci-app-easytier=y$' .config
           grep -q '^CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y$' .config
+          grep -q '^CONFIG_PACKAGE_openvpn-openssl=y$' .config
+          grep -q '^CONFIG_PACKAGE_openvpn-easy-rsa=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-tun=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-ovpn-backports=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-compat=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-openvpn-server=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-openvpn-server-zh-cn=y$' .config
           grep -q '^CONFIG_RUST_TOOLCHAIN_PREBUILT=y$' .config
           grep -q '^CONFIG_USE_RUST_TOOLCHAIN=y$' .config
-
       - name: Cache download directory
         uses: actions/cache@v6
         with:
@@ -221,14 +238,12 @@ jobs:
           key: fttr-dl-${{ hashFiles('fttr-feed/fttr/Makefile', 'fttr-feed/h3c-fmcs/Makefile') }}-${{ github.run_id }}
           restore-keys: |
             fttr-dl-${{ hashFiles('fttr-feed/fttr/Makefile', 'fttr-feed/h3c-fmcs/Makefile') }}-
-
       - name: Download source packages
         run: |
           cd ponwrt
           if ! make download -j8; then
             make download -j1 V=s
           fi
-
       - name: Build firmware and FTTR packages
         run: |
           cd ponwrt
@@ -236,7 +251,6 @@ jobs:
           if make -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
             exit 0
           fi
-
           # 首次失败的上下文：安静模式下真实报错就在 "ERROR: ... failed to build." 行之前
           err_line=$(grep -n 'ERROR: .* failed to build' "$GITHUB_WORKSPACE/build.log" | head -n1 | cut -d: -f1)
           if [ -n "$err_line" ]; then
@@ -244,7 +258,6 @@ jobs:
             echo "===== 首次失败上下文（build.log 第 ${start}~${err_line} 行） ====="
             sed -n "${start},${err_line}p" "$GITHUB_WORKSPACE/build.log"
           fi
-
           # 注意：OpenWrt 在同时开启 -j 和 V=s 时会故意隐藏真实错误（include/toplevel.mk 的
           # WARN_PARALLEL_ERROR，只打印 "re-run with -j1 to see the real error message"），
           # 所以复现必须用 -j1 V=s，并且只重编失败的那个目标
@@ -267,7 +280,6 @@ jobs:
             echo "（以下为最后 200 行）"
             tail -n 200 "$repro" || true
           fi
-
           summary="$GITHUB_WORKSPACE/failure-summary.txt"
           {
             echo "failed target: ${failed:-unknown}"
@@ -289,7 +301,6 @@ jobs:
             echo "::error::${line//%/%%}"
           done
           exit 1
-
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -301,9 +312,9 @@ jobs:
             failure-summary.txt
           if-no-files-found: ignore
           retention-days: 3
-
       - name: Collect artifacts
         run: |
+          rm -rf release-assets
           mkdir -p release-assets
           shopt -s nullglob
           for f in ponwrt/bin/targets/airoha/an7581/*h3c_hm2004-du*.itb; do
@@ -311,13 +322,58 @@ jobs:
             new=${base/ponwrt-airoha-an7581-h3c_hm2004-du/openwrt-fttr-H3C-HM2004-DU}
             cp -v "$f" "release-assets/$new"
           done
+          test -n "$(ls -A release-assets/*.itb 2>/dev/null)"
+          # 生成 Release 更新说明：按构建时间匹配 ### YYYY-MM-DD HH:MM:SS 段，匹配不到则取第一项
+          BUILD_TS="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
+          NOTES_FILE=""
+          for candidate in \
+            "fttr-feed/openwrt-fttr-更新说明.md" \
+            "fttr-feed/更新说明.md" \
+            "fttr-feed/docs/openwrt-fttr-更新说明.md" \
+            "fttr-feed/docs/更新说明.md" \
+            "fttr-feed/doc/openwrt-fttr-更新说明.md" \
+            "fttr-feed/doc/更新说明.md"; do
+            if [ -f "$candidate" ]; then
+              NOTES_FILE="$candidate"
+              break
+            fi
+          done
+          SECTION=""
+          if [ -n "$NOTES_FILE" ]; then
+            echo "Using update notes: $NOTES_FILE"
+            SECTION="$(awk -v now="$BUILD_TS" '
+              /^### / {
+                if (found) exit
+                if (substr($0, 5) <= now) { found = 1 }
+                next
+              }
+              found && (/^## / || /^---/) {exit}
+              found && NF {print}
+            ' "$NOTES_FILE")"
+            if [ -z "$SECTION" ]; then
+              SECTION="$(awk '
+                /^### / {if (found) exit; found=1; next}
+                found && (/^## / || /^---/) {exit}
+                found && NF {print}
+              ' "$NOTES_FILE")"
+            fi
+          fi
+          {
+            echo "构建时间：${BUILD_TS}（北京时间）"
+            echo "提交：${GITHUB_SHA}"
+            echo
+            if [ -n "$SECTION" ]; then
+              echo "$SECTION"
+            else
+              echo "Automatic OpenWrt FTTR build for H3C HM2004-DU (commit ${GITHUB_SHA})."
+            fi
+          } > "release-assets/更新说明.txt"
+          cat "release-assets/更新说明.txt"
           ls -lh release-assets/
-          (cd release-assets && sha256sum * > SHA256SUMS && cat SHA256SUMS)
-
+          (cd release-assets && sha256sum *.itb > SHA256SUMS && cat SHA256SUMS)
       - name: Generate timestamp
         id: timestamp
         run: echo "datetime=$(TZ=Asia/Shanghai date +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
-
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -325,7 +381,6 @@ jobs:
           path: release-assets/
           if-no-files-found: error
           retention-days: 7
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -335,4 +390,4 @@ jobs:
             -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "openwrt-fttr-H3C-HM2004-DU ${{ steps.timestamp.outputs.datetime }}" \
-            --notes "Automatic OpenWrt FTTR build for H3C HM2004-DU (commit ${GITHUB_SHA})."
+            --notes-file "release-assets/更新说明.txt"
